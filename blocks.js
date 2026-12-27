@@ -520,18 +520,16 @@
       this.root.innerHTML = this.list(this.blocks) + '<div class="blk-tail" title="Click to add a block"></div>';
     }
     list(list) {
-      let n = 0;
-      let prevIndent = -1;
+      // Numbering, per level: a numbered list carries on past what's indented under it (bullets, a nested list),
+      // and starts again after anything else at its own level or further out.
+      const count = [];
       return list
         .map((b) => {
-          if (b.type === 'ol') {
-            n = prevIndent === (b.indent || 0) || n === 0 ? n + 1 : 1;
-            prevIndent = b.indent || 0;
-          } else {
-            n = 0;
-            prevIndent = -1;
-          }
-          return this.block(b, n);
+          const d = b.indent || 0;
+          const numbered = b.type === 'ol';
+          count.length = Math.min(count.length, numbered ? d + 1 : d);
+          if (numbered) count[d] = (count[d] || 0) + 1;
+          return this.block(b, numbered ? count[d] : 0);
         })
         .join('');
     }

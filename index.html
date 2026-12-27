@@ -101,6 +101,7 @@
   .chat-head b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .voice { font-size: 18px; padding: 6px 9px; border-radius: 10px; opacity: .55; }
   .voice.on { opacity: 1; background: color-mix(in srgb, var(--accent) 16%, transparent); }
+  .sess.jv b { color: #6b4fd8; }
   .voice.speaking { animation: blink 1s ease-in-out infinite; }
   .chat { padding: 12px 14px 4px; display: flex; flex-direction: column; gap: 10px; }
   .msg { max-width: 92%; border-radius: 16px; padding: 9px 13px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15px; }
@@ -155,7 +156,7 @@
   <div id="v-note" class="view">
     <div class="pad-head">
       <h1>Notepad</h1>
-      <span id="pad-state" class="faint small">v13</span>
+      <span id="pad-state" class="faint small">v14</span>
       <span class="spacer"></span>
       <select id="lang" class="lang" aria-label="Dictation language"><option value="zh-CN">中文</option><option value="en-US">English</option></select>
       <button id="pad-new" class="btn primary" type="button">＋ Note</button>
@@ -230,7 +231,8 @@
     <button data-kb="done" class="done">Done</button>
   </div>
   <div class="tabs">
-    <button data-tab="note" class="on"><span>🗒</span>Notepad</button>
+    <button data-tab="jarvis" class="on"><span>✦</span>Jarvis</button>
+    <button data-tab="note"><span>🗒</span>Notepad</button>
     <button data-tab="sessions"><span>✳︎</span>Sessions</button>
     <button data-tab="more"><span>⚙︎</span>More</button>
   </div>
@@ -357,7 +359,7 @@
     $('sc-auth').textContent = `${URL_}/auth/v1/token?grant_type=password`;
     $('sc-rest').textContent = `${URL_}/rest/v1/requests`;
     $('sc-key').textContent = KEY;
-    setTab(store.get('tab') || 'note');
+    setTab('jarvis'); // (it opens on Jarvis: say what you want done)
   }
   document.addEventListener('click', (e) => {
     const c = e.target.closest('[data-copy]');
@@ -368,13 +370,15 @@
   });
 
   // ---- Tabs ----
-  let tab = 'note';
+  let tab = 'jarvis';
   function setTab(t) {
+    if (t !== tab && typeof leaveChat === 'function') leaveChat(); // (the Jarvis tab and the Sessions tab share the chat)
     tab = t;
     store.set('tab', t);
-    for (const v of ['note', 'sessions', 'more']) $(`v-${v}`).hidden = v !== t;
+    for (const v of ['note', 'sessions', 'more']) $(`v-${v}`).hidden = v !== (t === 'jarvis' ? 'sessions' : t);
     for (const b of document.querySelectorAll('.tabs button')) b.classList.toggle('on', b.dataset.tab === t);
     if (t === 'sessions') loadSessions();
+    if (t === 'jarvis') openJarvis();
     if (t === 'note') (loadPad(), loadNotes());
   }
   document.querySelector('.tabs').addEventListener('click', (e) => {
@@ -384,6 +388,7 @@
   document.addEventListener('visibilitychange', () => {
     if (document.hidden || !user) return;
     if (tab === 'sessions') loadSessions();
+    if (tab === 'jarvis') openJarvis();
     if (tab === 'note') (loadPad({ quiet: true }), loadNotes());
   });
 
@@ -833,10 +838,20 @@
     sessions = [];
     for (const r of data) {
       if (Date.now() - Date.parse(r.updated_at) > AWAY_MS) continue; // asleep or offline
-      for (const [key, it] of Object.entries(r.items || {})) if (it.phone) sessions.push({ key, title: it.title || 'Session', state: it.state, device: r.device_id, deviceName: r.device_name });
+      for (const [key, it] of Object.entries(r.items || {})) if (it.phone) sessions.push({ key, title: it.jarvis ? `✦ Jarvis on ${r.device_name}` : it.title || 'Session', jarvis: Boolean(it.jarvis), account: it.account || '', state: it.state, device: r.device_id, deviceName: r.device_name });
     }
-    $('sess-list').innerHTML = sessions.length
-      ? `<div class="list-h">Open on your computers</div>${sessions.map((s, i) => `<button class="sess" data-i="${i}"><span class="dot ${esc(s.state)}"></span><span class="n"><b>${esc(s.title)}</b><small>${esc(LABEL[s.state] || s.state)} · ${esc(s.deviceName)}</small></span><span class="chev">›</span></button>`).join('')}`
+    // Jarvis first: one per computer (each may be signed in to another Claude account), then the sessions.
+    sessions.sort((a, b) => Number(b.jarvis) - Number(a.jarvis));
+    const row = (s, i) => `<button class="sess${s.jarvis ? ' jv' : ''}" data-i="${i}"><span class="dot ${esc(s.state)}"></span><span class="n"><b>${esc(s.title)}</b><small>${s.jarvis ? `${esc(s.state === 'open' ? 'Asleep: wakes when you write' : LABEL[s.state] || s.state)}${s.account ? ` · ${esc(s.account)}` : ''}` : `${esc(LABEL[s.state] || s.state)} · ${esc(s.deviceName)}`}</small></span><span class="chev">›</span></button>`;
+    const jv = sessions.filter((s) => s.jarvis);
+    const rest = sessions.filter((s) => !s.jarvis);
+    // (the Jarvis tab: only Jarvis, and what to do when no computer is awake)
+    if (tab === 'jarvis')
+      $('sess-list').innerHTML = jv.length
+        ? `<div class="list-h">Talk to Jarvis: pick a computer</div>${jv.map((s) => row(s, sessions.indexOf(s))).join('')}`
+        : '<div class="empty">Jarvis is not reachable right now.<br><br>It answers from your computer: Agent Desk has to be open there, signed in to your account, and the computer awake. This page tries again by itself.</div>';
+    else $('sess-list').innerHTML = sessions.length
+      ? `${jv.length ? `<div class="list-h">Talk to Jarvis${jv.length > 1 ? ': pick a computer' : ''}</div>${jv.map((s) => row(s, sessions.indexOf(s))).join('')}` : ''}${rest.length ? `<div class="list-h">Open on your computers</div>${rest.map((s) => row(s, sessions.indexOf(s))).join('')}` : ''}`
       : '<div class="empty">No session is reachable right now.<br><br>On your computer, open a session in Agent Desk and switch on <b>📱 Reachable from your phone</b> (under Computers). It shows here while it is open and the computer is awake.</div>';
     if (open) {
       const s = sessions.find((x) => x.key === open.key && x.device === open.device);
@@ -847,7 +862,15 @@
     const b = e.target.closest('.sess');
     if (b) openChat(sessions[Number(b.dataset.i)]);
   });
-  setInterval(() => user && tab === 'sessions' && !document.hidden && loadSessions(), 6000); // (a session you just opened to the phone shows up by itself)
+  setInterval(() => user && !document.hidden && (tab === 'sessions' ? loadSessions() : tab === 'jarvis' && !open && openJarvis()), 6000);
+  // The Jarvis tab: straight into the conversation with Jarvis (the computer you talked to last, when there are several).
+  async function openJarvis() {
+    await loadSessions();
+    if (tab !== 'jarvis' || open) return;
+    const jv = sessions.filter((s) => s.jarvis);
+    const s = jv.find((x) => x.device === store.get('jvDevice')) || (jv.length === 1 ? jv[0] : null);
+    if (s) openChat(s);
+  } // (a session you just opened to the phone shows up by itself)
 
   // A session, as a chat: its conversation so far (asked from the computer that has it open), then what you send.
   let chatTimer = null;
@@ -901,6 +924,9 @@
     $('sess-list').hidden = true;
     $('chat').hidden = false;
     $('chat-title').textContent = s.title;
+    $('chat-text').placeholder = s.jarvis ? 'Tell Jarvis what to do…' : 'Message this session…';
+    if (s.jarvis) store.set('jvDevice', s.device);
+    $('chat-back').hidden = tab === 'jarvis' && sessions.filter((x) => x.jarvis).length < 2; // (one Jarvis: nothing to go back to)
     $('chat-dot').className = `dot ${s.state}`;
     Object.assign(chat, { turns: null, more: false, note: '', busy: [], failed: [], done: [], cut: Infinity, top: 0, awaitAudio: null });
     drawChat.last = null;
@@ -908,12 +934,16 @@
     fetchHistory();
     loadChat();
   }
-  $('chat-back').onclick = () => {
+  function leaveChat() {
     stopSpeaking();
     open = null;
     clearTimeout(chatTimer);
     $('chat').hidden = true;
     $('sess-list').hidden = false;
+  }
+  $('chat-back').onclick = () => {
+    leaveChat();
+    if (tab === 'jarvis') store.set('jvDevice', ''); // (back to the choice of computer)
     loadSessions();
   };
   // Your messages that are still on their way or being answered (and ones that failed in the last few minutes).
